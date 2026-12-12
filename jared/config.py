@@ -21,6 +21,10 @@ config.toml:
     app_links = true                 # optional: links open the Swift Paperless app through <link>/app/<number>
                                      # (needs link, and a proxy that sends /app to app_port; see jared/apppage.py)
 
+    [access]                         # optional: write the access report at every start (see access.py)
+    dir = "/srv/agent-access"        # an existing directory this user may write to
+    name = "jared"                   # optional: the file is <name>.json; a second instance needs another name
+
 Credentials, one file each (mode 600): token-<client> (the bearer token of a chat client) and paperless-token
 (the API token of a Paperless account that may only VIEW).
 """
@@ -58,6 +62,12 @@ class PaperlessConfig:
 
 
 @dataclass(frozen=True)
+class AccessConfig:
+    dir: Path
+    name: str = "jared"
+
+
+@dataclass(frozen=True)
 class Paths:
     conf: Path
     state: Path
@@ -80,14 +90,19 @@ class Paths:
     def paperless_token(self) -> Path:
         return self.conf / "paperless-token"
 
-    def tokens(self) -> dict[str, str]:
-        """Every chat client with a token file: {client name: token}."""
-        found = {p.name[len("token-"):]: load_token(p) for p in sorted(self.conf.glob("token-*")) if p.is_file()}
-        if not found:
-            raise ConfigError(f"no token file (token-<client>) in {self.conf.name}")
+    def token_files(self) -> dict[str, Path]:
+        """{client name: its token file}, for the access report."""
+        found = {p.name[len("token-"):]: p for p in sorted(self.conf.glob("token-*")) if p.is_file()}
         for name in found:
             if not NAME_RE.fullmatch(name):
                 raise ConfigError(f"token-{name}: a client name is lowercase letters, digits and dashes")
+        return found
+
+    def tokens(self) -> dict[str, str]:
+        """Every chat client with a token file: {client name: token}."""
+        found = {name: load_token(p) for name, p in self.token_files().items()}
+        if not found:
+            raise ConfigError(f"no token file (token-<client>) in {self.conf.name}")
         return found
 
 
@@ -120,6 +135,19 @@ def load_update(path: Path) -> UpdateConfig | None:
     if not isinstance(publisher, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", publisher):
         raise ConfigError("[update] publisher must be a GitHub login")
     return UpdateConfig(repo, publisher)
+
+
+def load_access(path: Path) -> AccessConfig | None:
+    """The [access] section, or None when no access report is wanted."""
+    section = _table(_load(path), "access")
+    if section is None:
+        return None
+    directory, name = section.get("dir"), section.get("name", "jared")
+    if not (isinstance(directory, str) and directory.startswith("/")):
+        raise ConfigError("[access] dir must be an absolute path")
+    if not (isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{1,23}", name)):
+        raise ConfigError("[access] name must be 2 to 24 lowercase letters, digits and hyphens")
+    return AccessConfig(Path(directory), name)
 
 
 def _port(section: dict, key: str, default: int) -> int:

@@ -189,7 +189,7 @@ class ServeTests(unittest.TestCase):
                 (conf / "config.toml").write_text(f"[paperless]\n{section}\n")
                 with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(cli.cmd_config_check(mock.Mock(strict=False)), 0)
-                self.assertIn(f"links {kind})", out.getvalue())
+                self.assertIn(f"links {kind};", out.getvalue())
 
 
 if __name__ == "__main__":

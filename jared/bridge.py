@@ -90,6 +90,17 @@ def tools(deadline_field: str = "Kündbar bis") -> list[dict]:
 
 
 TOOLS = tools()
+# The access class of every tool (see access.py). A new tool needs an entry; a test compares the names.
+ACCESS = {
+    "archiv_suchen": "foreign-read",        # letters and invoices are written by third parties
+    "archiv_dokument": "foreign-read",
+    "archiv_inhalt": "foreign-read",
+    "archiv_posteingang": "foreign-read",
+    "archiv_fristen": "foreign-read",
+    "archiv_ueberblick": "own-read",        # counts and the labels the owner made
+    "jared_update_check": "own-read",
+    "jared_update_apply": "internal-write",
+}
 
 
 class RpcError(Exception):
@@ -107,6 +118,11 @@ class Bridge:
                  plan=updater.plan, spawn=updater.spawn, last_result=lambda: ""):
         self.archive, self.log, self.update = archive, log, update
         self._plan, self._spawn, self._last_result = plan, spawn, last_result
+
+    def access(self, who: str) -> list[dict]:
+        """For the access report: every tool this client may use, with its group and access class.
+        Every client may use every tool."""
+        return [{"name": t["name"], "group": t["name"].split("_", 1)[0], "class": ACCESS[t["name"]]} for t in TOOLS]
 
     def handle(self, msg, who: str = "merlin") -> dict | None:
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":

@@ -4,6 +4,7 @@
   python3 -m jared check                     ask Paperless once with the stored token: is everything reachable?
   python3 -m jared update [--check] [--yes] [--to vX.Y.Z] [--force]
                                              install the newest release published by you on GitHub
+  python3 -m jared access                    print the access report: which client may use which tool
   python3 -m jared config-check [--strict]   can this code read the installed config? (--strict: is all set up?)
   python3 -m jared version
 """
@@ -14,7 +15,7 @@ import signal
 import sys
 import threading
 
-from . import config, updater
+from . import access, config, updater
 from .version import __version__
 
 
@@ -25,6 +26,34 @@ def _archive(paths: config.Paths):
     cfg = config.load_paperless(paths.config)
     return Archive(Client(cfg.url, config.load_token(paths.paperless_token)), cfg.link, cfg.deadline_field,
                    app_links=cfg.app_links)
+
+
+def _report(paths: config.Paths, bridge) -> dict:
+    import datetime as dt
+
+    return access.report("jared", __version__, bridge, paths.token_files(), access.credentials(paths),
+                         dt.datetime.now(dt.timezone.utc))
+
+
+def _publish_access(paths: config.Paths, bridge) -> None:
+    """Write the access report when [access] asks for it. A failure is said, it never stops the service."""
+    try:
+        cfg = config.load_access(paths.config)
+        if cfg is not None:
+            access.write(_report(paths, bridge), cfg.dir, cfg.name)
+    except Exception as e:  # only the kind of error is said: its text could hold a path
+        print(f"access report not written: {type(e).__name__}", file=sys.stderr)
+
+
+def cmd_access(_: argparse.Namespace) -> int:
+    import json
+
+    from .bridge import Bridge
+
+    paths = config.Paths.default()
+    bridge = Bridge(None, log=lambda *_: None)  # no archive: the report needs the tool list only, never Paperless
+    print(json.dumps(_report(paths, bridge), ensure_ascii=False, indent=1, sort_keys=True))
+    return 0
 
 
 def cmd_serve(_: argparse.Namespace) -> int:
@@ -44,6 +73,7 @@ def cmd_serve(_: argparse.Namespace) -> int:
         except OSError:  # fail as a whole: links would point to a page that is not there
             raise config.ConfigError(f"[server] app_port {app_port} is not free") from None
     updater.mark_running(paths.state)
+    _publish_access(paths, bridge)
     print(f"jared {__version__} on 127.0.0.1:{port} for {', '.join(sorted(tokens))}"
           + (f"; app page on 127.0.0.1:{app_port}" if app_port else ""))
     stop = threading.Event()
@@ -62,10 +92,11 @@ def cmd_config_check(a: argparse.Namespace) -> int:
     update = config.load_update(paths.config)
     paperless = config.load_paperless(paths.config)
     config.load_app_port(paths.config)
+    access_cfg = config.load_access(paths.config)
     if a.strict:
         config.load_token(paths.paperless_token)
     print(f"config ok (clients: {', '.join(sorted(tokens))}; updates {'on' if update else 'off'}; "
-          f"paperless {paperless.url}; links {_links(paperless)})")
+          f"paperless {paperless.url}; links {_links(paperless)}; access report {'on' if access_cfg else 'off'})")
     return 0
 
 
@@ -119,6 +150,7 @@ def main() -> int:
     cc = sub.add_parser("config-check")
     cc.add_argument("--strict", action="store_true", help="also fail when the Paperless token is missing")
     cc.set_defaults(fn=cmd_config_check)
+    sub.add_parser("access").set_defaults(fn=cmd_access)
     sub.add_parser("version").set_defaults(fn=lambda _: print(__version__) or 0)
     up = sub.add_parser("update")
     up.add_argument("--check", action="store_true", help="only say what would be installed")

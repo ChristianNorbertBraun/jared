@@ -10,6 +10,9 @@ link = "https://paperless.example.ts.net"       # optional: where the user opens
 #deadline_field = "Kündbar bis"
 #app_links = true                               # links open the Swift Paperless app through <link>/app/<number>
 
+#[access]                                       # write the access report at every start (who may use which tool)
+#dir = "/srv/agent-access"                      # an existing directory this user may write to; the file is jared.json
+
 #[server]
 #port = 8769                                    # the MCP endpoint
 #app_port = 8772                                # the page behind app links
