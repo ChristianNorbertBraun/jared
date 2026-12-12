@@ -89,6 +89,35 @@ mcp_servers:
     timeout: 60
 ```
 
+## Who may do what: the access report
+
+With an `[access]` section Jared writes a report at every start: which chat client may use which tool, and which
+credentials stand behind the tools. An overview page of another service reads it, so you can see the rights of all your
+services in one place. `python3 -m jared access` prints the same report.
+
+```toml
+[access]
+dir = "/srv/agent-access"   # an existing directory this user may write to; the file is jared.json
+```
+
+Create the directory once as root, writable for every service user but with the sticky bit, so that no user can replace
+another user's file: `sudo install -d -m 1777 /srv/agent-access`. The reader must only accept a file that belongs to the
+user it expects.
+
+The report is built from the running service, so it shows what is enforced. It contains tool names, client names and,
+for the Paperless token, its name, its kind, whether it is there and the day it last changed. It never contains a
+secret, a path or the address of Paperless. Every client may use every tool. A report that cannot be written is said in
+the log and does not stop the service.
+
+Every tool has one of four classes:
+
+| Class | Meaning | Tools |
+|---|---|---|
+| `own-read` | Returns only what you and the people working with you wrote | `archiv_ueberblick` (counts and your own labels), `jared_update_check` |
+| `foreign-read` | Returns text that strangers can influence | `archiv_suchen`, `archiv_dokument`, `archiv_inhalt`, `archiv_posteingang`, `archiv_fristen` (letters and invoices are written by third parties) |
+| `internal-write` | Changes something only your circle sees | `jared_update_apply` (installs a release of Jared; nothing in Paperless) |
+| `outward-write` | Others can see the result, or it cannot be taken back | none |
+
 ## Updates
 
 Through [agent-tool-selfupdate](https://github.com/ChristianNorbertBraun/agent-tool-selfupdate): a release (tag
