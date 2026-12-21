@@ -37,9 +37,10 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_tool_base import tokens
+
 PORT = 8769
 APP_PORT = 8772
-NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -92,18 +93,17 @@ class Paths:
 
     def token_files(self) -> dict[str, Path]:
         """{client name: its token file}, for the access report."""
-        found = {p.name[len("token-"):]: p for p in sorted(self.conf.glob("token-*")) if p.is_file()}
-        for name in found:
-            if not NAME_RE.fullmatch(name):
-                raise ConfigError(f"token-{name}: a client name is lowercase letters, digits and dashes")
-        return found
+        try:
+            return tokens.files(self.conf)
+        except tokens.TokenError as e:
+            raise ConfigError(str(e)) from None
 
     def tokens(self) -> dict[str, str]:
         """Every chat client with a token file: {client name: token}."""
-        found = {name: load_token(p) for name, p in self.token_files().items()}
-        if not found:
-            raise ConfigError(f"no token file (token-<client>) in {self.conf.name}")
-        return found
+        try:
+            return tokens.load_all(self.conf)
+        except tokens.TokenError as e:
+            raise ConfigError(str(e)) from None
 
 
 def _load(path: Path) -> dict:
@@ -195,9 +195,6 @@ def load_paperless(path: Path) -> PaperlessConfig:
 
 def load_token(path: Path) -> str:
     try:
-        token = path.read_text().strip()
-    except OSError:
-        raise ConfigError(f"cannot read {path.name}") from None
-    if len(token) < 32 or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
-        raise ConfigError(f"{path.name} is not a token (too short or odd characters)")
-    return token
+        return tokens.load(path)
+    except tokens.TokenError as e:
+        raise ConfigError(str(e)) from None

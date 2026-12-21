@@ -1,14 +1,13 @@
 """MCP endpoint (JSON-RPC over HTTP, loopback only) through which a chat agent reads the document archive.
 
-One bearer token per client, no session state, no server-initiated stream. Every tool only reads: there is no tool
+The protocol and the HTTP endpoint are agent-tool-base (installed next to this package, see README); this module
+holds Jared's tools. One bearer token per client, no session state, no server-initiated stream. Every tool only reads: there is no tool
 that adds, changes or deletes a document, and the Paperless client below can only send GET requests.
 """
 from __future__ import annotations
 
-import hmac
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from agent_tool_base import mcp, server
+from agent_tool_base.mcp import text as _text
 
 from . import updater
 from .archive import Archive, Rejected
@@ -16,8 +15,6 @@ from .config import UpdateConfig
 from .paperless import PaperlessError
 from .version import __version__
 
-PROTOCOL = "2025-03-26"
-SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BODY = 100_000
 MAX_BATCH = 10         # MCP 2025-06-18 has no batches; older clients send a few at most
 MAX_TEXT = 48_000      # the chat agent moves tool results above 50,000 characters into a file
@@ -103,21 +100,12 @@ ACCESS = {
 }
 
 
-class RpcError(Exception):
-    def __init__(self, code: int, message: str):
-        super().__init__(message)
-        self.code, self.message = code, message
-
-
-def _text(text: str, error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": text}], "isError": error}
-
-
 class Bridge:
     def __init__(self, archive: Archive | None, log=print, update: UpdateConfig | None = None,
                  plan=updater.plan, spawn=updater.spawn, last_result=lambda: ""):
         self.archive, self.log, self.update = archive, log, update
         self._plan, self._spawn, self._last_result = plan, spawn, last_result
+        self.endpoint = mcp.Endpoint("jared", __version__, self._tools, self._call)
 
     def access(self, who: str) -> list[dict]:
         """For the access report: every tool this client may use, with its group and access class.
@@ -125,35 +113,18 @@ class Bridge:
         return [{"name": t["name"], "group": t["name"].split("_", 1)[0], "class": ACCESS[t["name"]]} for t in TOOLS]
 
     def handle(self, msg, who: str = "merlin") -> dict | None:
-        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
-            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
-        if "id" not in msg:  # notification (e.g. notifications/initialized): no response
-            return None
-        try:
-            result = self._dispatch(msg.get("method"), msg.get("params") or {}, who)
-        except RpcError as e:
-            return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": e.code, "message": e.message}}
-        return {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+        """One JSON-RPC message from the client `who`; the protocol is agent_tool_base.mcp."""
+        return self.endpoint.handle(msg, who)
 
-    def _dispatch(self, method, params: dict, who: str) -> dict:
-        if method == "initialize":
-            wanted = params.get("protocolVersion") if isinstance(params, dict) else None
-            return {"protocolVersion": wanted if wanted in SUPPORTED else PROTOCOL,
-                    "capabilities": {"tools": {}}, "serverInfo": {"name": "jared", "version": __version__}}
-        if method == "ping":
-            return {}
-        if method == "tools/list":
-            return {"tools": tools(self.archive.deadline_field) if self.archive else TOOLS}
-        if method == "tools/call" and isinstance(params, dict):
-            return self._call(params.get("name"), params.get("arguments") or {}, who)
-        raise RpcError(-32601, "method not found")
+    def _tools(self, who: str) -> list[dict]:
+        return tools(self.archive.deadline_field) if self.archive else TOOLS
 
     def _call(self, name, args, who: str) -> dict:
         archive = {"archiv_suchen": "search", "archiv_dokument": "document", "archiv_inhalt": "content",
                    "archiv_posteingang": "inbox", "archiv_fristen": "deadlines", "archiv_ueberblick": "overview"}
         handlers = {"jared_update_check": self._update_check, "jared_update_apply": self._update_apply}
-        if not isinstance(name, str) or (name not in archive and name not in handlers) or not isinstance(args, dict):
-            raise RpcError(-32602, "unknown tool")
+        if name not in archive and name not in handlers:
+            raise mcp.unknown_tool()
         try:
             if name in archive:
                 if self.archive is None:
@@ -199,81 +170,12 @@ class Bridge:
 
 
 def make_handler(bridge: Bridge, tokens: dict[str, str]):
-    expected = {name: f"Bearer {token}" for name, token in tokens.items()}
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-        timeout = 30  # seconds a client may take to send its request
-
-        def log_message(self, *args):  # request lines are noise and must never include headers
-            pass
-
-        def _reply(self, code: int, body: bytes = b"") -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            if code == 405:
-                self.send_header("Allow", "POST")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _client(self) -> str | None:
-            """The client name for a valid token, or None after the error was sent."""
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            if host not in ("127.0.0.1", "localhost") or self.headers.get("Origin"):
-                self._reply(403, b'{"error":"forbidden"}')  # blocks DNS rebinding and browser pages
-                return None
-            auth = self.headers.get("Authorization", "")
-            who = None
-            for name, value in expected.items():  # no early exit: constant work per request
-                if hmac.compare_digest(auth.encode(), value.encode()):
-                    who = name
-            if who is None:
-                self._reply(401, b'{"error":"unauthorized"}')
-            return who
-
-        def do_POST(self):
-            if self.path != "/mcp":
-                return self._reply(404, b'{"error":"not found"}')
-            who = self._client()
-            if who is None:
-                return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                return self._reply(400, b'{"error":"bad length"}')
-            if length < 0:
-                return self._reply(400, b'{"error":"bad length"}')
-            if length > MAX_BODY:
-                return self._reply(413, b'{"error":"too large"}')
-            try:
-                msg = json.loads(self.rfile.read(length) or b"null")
-            except ValueError:
-                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
-                return self._reply(400, json.dumps(err).encode())
-            if isinstance(msg, list) and not 0 < len(msg) <= MAX_BATCH:
-                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid batch"}}
-                return self._reply(400, json.dumps(err).encode())
-            try:
-                out = ([r for r in (bridge.handle(m, who) for m in msg) if r] if isinstance(msg, list)
-                       else bridge.handle(msg, who))
-            except Exception as e:  # never a traceback on stderr with request data, never a hanging client
-                bridge.log(f"request failed: {type(e).__name__}")
-                return self._reply(500, b'{"error":"internal error"}')
-            if not out:
-                return self._reply(202)  # only notifications
-            self._reply(200, json.dumps(out, ensure_ascii=False).encode())
-
-        def do_GET(self):  # no server-initiated stream
-            self._reply(405, b'{"error":"method not allowed"}')
-
-        do_DELETE = do_GET
-
-    return Handler
+    """The HTTP handler of agent_tool_base.server for this bridge."""
+    return server.make_handler(lambda msg, who: bridge.handle(msg, who), tokens, bridge.log,
+                               max_body=MAX_BODY, max_batch=MAX_BATCH)
 
 
-def serve(bridge: Bridge, tokens: dict[str, str], port: int) -> ThreadingHTTPServer:
+def serve(bridge: Bridge, tokens: dict[str, str], port: int):
     """Start the endpoint on 127.0.0.1 in a daemon thread. Call .shutdown() to stop it."""
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(bridge, tokens))
-    threading.Thread(target=server.serve_forever, name="bridge", daemon=True).start()
-    return server
+    return server.serve(lambda msg, who: bridge.handle(msg, who), tokens, port, bridge.log,
+                        max_body=MAX_BODY, max_batch=MAX_BATCH)
