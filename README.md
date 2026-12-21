@@ -125,6 +125,19 @@ Through [agent-tool-selfupdate](https://github.com/ChristianNorbertBraun/agent-t
 `python3 -m jared update` as the service user. The release's tests run in a sandbox first; the switch is atomic and
 rolls back if the service does not come up.
 
+Since 0.4.0 the MCP protocol, the HTTP endpoint, the token files and the access report come from
+[agent-tool-base](https://github.com/ChristianNorbertBraun/agent-tool-base), which the other agent services share.
+`selfupdate.toml` names its exact version; a new version of it reaches an installation with a new release of Jared.
+The installed updater must be agent-tool-selfupdate 1.1.0 or newer **before** 0.4.0 is installed: run one update
+while 0.3.0 is still the newest release (it only brings the new updater), then update again. If 0.4.0 was published
+first, the update is refused and nothing changes; `python3 -m jared update --to v0.3.0` as the service user brings
+the new updater, after that the normal update works.
+
+What a chat client can notice since 0.4.0: two clients may no longer share one token (the service does not start);
+a request without `Content-Length`, with `Transfer-Encoding` or with a second `Host` header is refused; a refused
+request ends its connection; `PUT`, `PATCH`, `HEAD` and `OPTIONS` get 405 like `GET`; a tool call whose `arguments`
+are not an object is "invalid params" (an empty list or `null` still means no arguments).
+
 ## Tests
 
 ```sh
@@ -132,7 +145,10 @@ python3 -m unittest discover -s tests
 ```
 
 Standard library only, no network (not even loopback): Paperless is a fake, the HTTP handler gets a fake
-connection. The update adapter's tests need the library next to the package (it is in `.gitignore`):
+connection. Two shared packages must sit next to `jared/` (both are in `.gitignore`, an installation puts them
+there): [agent-tool-base](https://github.com/ChristianNorbertBraun/agent-tool-base), which the code imports, and
+agent-tool-selfupdate, which the update adapter's tests need. One command fetches the versions `selfupdate.toml`
+names (it needs agent-tool-selfupdate 1.1.0 or newer on the `PYTHONPATH`):
 
 ```sh
 python3 -m agent_tool_selfupdate fetch --publisher ChristianNorbertBraun --into .

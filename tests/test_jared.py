@@ -436,6 +436,28 @@ class BridgeTests(Base):
         self.assertEqual(capture(lambda: out.append(self.request())), "")
         self.assertEqual(out[0][0], 500)
 
+    def test_the_protocol_and_the_endpoint_are_the_shared_ones(self):
+        from agent_tool_base import access as base_access, mcp
+
+        from jared import access
+
+        self.assertIsInstance(self.bridge.endpoint, mcp.Endpoint)
+        self.assertIs(access.report, base_access.report)
+        self.assertIs(access.write, base_access.write)
+        # what only the shared endpoint does: no request without a length, an answer in its own words
+        payload = b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}'
+        conn = FakeConnection(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + b"T" * 40
+                              + b"\r\n\r\n" + payload)
+        self.handler(conn, ("127.0.0.1", 50000), None)
+        self.assertTrue(conn.sent.getvalue().startswith(b"HTTP/1.1 400 "))
+        self.assertIn(b"Server: agent-tool\r\n", conn.sent.getvalue())
+        params = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["archiv_suchen"]}
+        self.assertEqual(self.bridge.handle(params)["error"], {"code": -32602, "message": "invalid params"})
+        empty = {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "archiv_posteingang", "arguments": []}}
+        self.assertFalse(self.bridge.handle(empty)["result"]["isError"])  # a client that sends [] for "no arguments"
+        with self.assertRaises(ValueError):  # the holder of a token is exactly one client
+            make_handler(self.bridge, {"merlin": "T" * 40, "anton": "T" * 40})
+
     def test_umlauts_travel_as_utf8(self):
         call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "archiv_fristen", "arguments": {}}}
         status, body = self.request(body=call)
